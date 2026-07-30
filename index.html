@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>16-bit Retro Kart Game (Wide Shared Loop Circuit)</title>
+    <style>
+        body {
+            background-color: #111;
+            color: #fff;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            overflow: hidden;
+        }
+        #game-container {
+            width: 640px;
+            height: 360px;
+            border: 4px solid #333;
+            background-color: #000;
+            position: relative;
+            image-rendering: pixelated;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 178px;
+        }
+        #divider {
+            height: 4px;
+            background-color: #000;
+            width: 100%;
+        }
+        .controls-info {
+            margin-top: 15px;
+            font-size: 14px;
+            text-align: center;
+            color: #aaa;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <!-- COM View (Top Screen) -->
+        <canvas id="topCanvas" width="320" height="90"></canvas>
+        <div id="divider"></div>
+        <!-- 1P View (Bottom Screen) -->
+        <canvas id="bottomCanvas" width="320" height="90"></canvas>
+    </div>
+
+    <div class="controls-info">
+        <strong>COM (Top / Green):</strong> AUTOMATIC | 
+        <strong>1P (Bottom / Red):</strong> Arrow Keys (↑, ↓, ←, →)
+    </div>
+
+<script>
+const topCanvas = document.getElementById('topCanvas');
+const bottomCanvas = document.getElementById('bottomCanvas');
+const ctx1 = topCanvas.getContext('2d');
+const ctx2 = bottomCanvas.getContext('2d');
+
+const WIDTH = 320;
+const HEIGHT = 90;
+
+// --- 円形ループコースの設定 ---
+const TRACK_LENGTH = 1600; 
+
+// 1周分のカーブデータを生成
+let trackCurve = [];
+for (let i = 0; i < TRACK_LENGTH / 10; i++) {
+    trackCurve.push(Math.sin(i * 0.08) * 45 + Math.cos(i * 0.04) * 15);
+}
+
+class Player {
+    constructor(x, z, color, capColor, id, isCPU = false) {
+        this.x = x;               
+        this.z = z;               
+        this.speed = 0;
+        this.color = color;       
+        this.capColor = capColor; 
+        this.coins = 3;
+        this.id = id;
+        this.isCPU = isCPU;       
+    }
+
+    update(keys) {
+        if (!this.isCPU) {
+            // 自機の移動処理
+            if (keys['ArrowUp']) this.speed = Math.min(this.speed + 0.1, 4.2);
+            else if (keys['ArrowDown']) this.speed = Math.max(this.speed - 0.1, -1);
+            else this.speed *= 0.95; 
+
+            if (keys['ArrowLeft']) this.x -= 2.5; // 道が広くなったので少し旋回を強化
+            if (keys['ArrowRight']) this.x += 2.5;
+        } else {
+            // COMの自動運転処理
+            this.speed = 3.7; 
+
+            let lookAheadZ = (this.z + 40) % TRACK_LENGTH; 
+            let targetCurveIndex = Math.floor(lookAheadZ / 10) % trackCurve.length;
+            let targetX = trackCurve[targetCurveIndex];
+
+            if (this.x < targetX - 2) this.x += 1.8;
+            else if (this.x > targetX + 2) this.x -= 1.8;
+        }
+
+        // 前進処理とループ
+        this.z = (this.z + this.speed + TRACK_LENGTH) % TRACK_LENGTH;
+
+        // コースアウト（芝生）ペナルティ：道幅拡大に合わせ、判定を45から90に緩和
+        let currentTargetX = trackCurve[Math.floor(this.z / 10) % trackCurve.length];
+        if (Math.abs(this.x - currentTargetX) > 90) {
+            this.speed = Math.min(this.speed, 1.5); 
+        }
+    }
+}
+
+// 初期配置
+const comPlayer = new Player(0, 100, '#ffffff', '#00ff00', "COM", true);
+const humanPlayer = new Player(0, 250, '#0000ff', '#ff0000', "1P", false);
+
+const keys = {};
+window.addEventListener('keydown', (e) => {
+    keys[e.key] = true;
+    if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) e.preventDefault();
+});
+window.addEventListener('keyup', (e) => keys[e.key] = false);
+
+function pad(num, size) {
+    let s = "0" + num;
+    return s.substr(s.length - size);
+}
+
+// --- メイン描画関数 ---
+function renderView(ctx, activePlayer, opponentPlayer) {
+    ctx.clearRect(0, 0, WIDTH, HEIGHT);
+
+    // 1. 背景
+    ctx.fillStyle = '#70a0ff'; 
+    ctx.fillRect(0, 0, WIDTH, HEIGHT / 2);
+    
+    ctx.fillStyle = '#508000'; 
+    for(let i=0; i<4; i++) {
+        ctx.beginPath();
+        let curveIndex = Math.floor(activePlayer.z / 10) % trackCurve.length;
+        let bgScroll = trackCurve[curveIndex] * 0.5;
+        ctx.arc(i*110 + 40 - (activePlayer.x * 0.08) - bgScroll, HEIGHT/2, 22, Math.PI, 0);
+        ctx.fill();
+    }
+
+    // 2. 擬似3D路面の描画
+    for (let y = 0; y < HEIGHT / 2; y++) {
+        let screenY = HEIGHT / 2 + y;
+        let perspective = y / (HEIGHT / 2); 
+        let worldZ = (activePlayer.z + (10 / (perspective + 0.01))) % TRACK_LENGTH;
+        
+        let curveIndex = Math.floor(worldZ / 10) % trackCurve.length;
+        let trackX = WIDTH / 2 + (trackCurve[curveIndex] - activePlayer.x) * perspective * 1.5;
+        
+        // ★ 道路の幅を2倍に変更（130 * perspective から 260 * perspective へ変更）
+        let trackWidth = 260 * perspective;
+
+        // 芝生
+        let grassColor = (Math.floor(worldZ / 15) % 2 === 0) ? '#00b000' : '#00a000';
+        ctx.fillStyle = grassColor;
+        ctx.fillRect(0, screenY, WIDTH, 1);
+
+        // 道路
+        ctx.fillStyle = '#d0a060';
+        ctx.fillRect(trackX - trackWidth / 2, screenY, trackWidth, 1);
+
+        // 黄色いスポット（道幅拡大に合わせ少し太めに）
+        if (Math.floor(worldZ / 30) % 3 === 0) {
+            ctx.fillStyle = '#f0d040';
+            ctx.fillRect(trackX - 3, screenY, 6, 1);
+        }
+    }
+
+    // 3. 対戦相手カートの同期描画
+    let relativeZ = opponentPlayer.z - activePlayer.z;
+    if (relativeZ < -TRACK_LENGTH / 2) relativeZ += TRACK_LENGTH;
+    if (relativeZ > TRACK_LENGTH / 2) relativeZ -= TRACK_LENGTH;
+
+    if (relativeZ > 0 && relativeZ < 180) {
+        let perspective = 18 / (relativeZ + 15);
+        let curveIndex = Math.floor(opponentPlayer.z / 10) % trackCurve.length;
+        
+        let opScreenX = WIDTH / 2 + (opponentPlayer.x - activePlayer.x) * perspective * 1.5 + (trackCurve[curveIndex] - activePlayer.x) * perspective * 1.5;
+        let opScreenY = HEIGHT / 2 + (relativeZ * 0.35);
+
+        if (opScreenY > HEIGHT / 2 && opScreenY < HEIGHT) {
+            drawKart(ctx, opScreenX, opScreenY, perspective * 1.6, opponentPlayer.color, opponentPlayer.capColor);
+        }
+    }
+
+    // 4. 自分自身のカート
+    drawKart(ctx, WIDTH / 2, HEIGHT - 12, 1.2, activePlayer.color, activePlayer.capColor);
+
+    // 5. UI
+    ctx.fillStyle = '#ffffff';
+    ctx.font = "bold 8px 'Courier New'";
+    
+    let totalFrames = Math.floor(performance.now() / 10);
+    let mins = Math.floor(totalFrames / 6000) % 60;
+    let secs = Math.floor(totalFrames / 100) % 60;
+    let msecs = totalFrames % 100;
+    let timeStr = `${pad(mins,2)}' ${pad(secs,2)}" ${pad(msecs,2)}'`;
+
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(WIDTH - 90, 4, 87, 20);
+    ctx.strokeStyle = '#ffffff';
+    ctx.strokeRect(WIDTH - 90, 4, 87, 20);
+    
+    ctx.fillStyle = (!activePlayer.isCPU) ? '#50a0ff' : '#55cc55';
+    ctx.fillRect(WIDTH - 86, 7, 15, 7);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(activePlayer.id, WIDTH - 85, 13);
+    ctx.fillText(timeStr, WIDTH - 68, 13);
+    ctx.fillText(`● x0${activePlayer.coins}`, WIDTH - 68, 21);
+}
+
+function drawKart(ctx, x, y, scale, bodyColor, capColor) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+
+    ctx.fillStyle = '#222';
+    ctx.fillRect(-6, 2, 3, 4);
+    ctx.fillRect(3, 2, 3, 4);
+
+    ctx.fillStyle = bodyColor;
+    ctx.fillRect(-4, 0, 8, 3);
+    
+    ctx.fillStyle = '#222222'; 
+    ctx.fillRect(-3, -4, 6, 4);
+
+    ctx.fillStyle = '#ffcc99';
+    ctx.fillRect(-2, -7, 4, 3);
+
+    ctx.fillStyle = capColor;
+    ctx.fillRect(-3, -9, 6, 2);
+    ctx.fillRect(-1, -7, 3, 1);
+
+    ctx.restore();
+}
+
+function gameLoop() {
+    comPlayer.update(keys);
+    humanPlayer.update(keys);
+
+    renderView(ctx1, comPlayer, humanPlayer);
+    renderView(ctx2, humanPlayer, comPlayer);
+
+    requestAnimationFrame(gameLoop);
+}
+
+gameLoop();
+</script>
+</body>
+</html>
